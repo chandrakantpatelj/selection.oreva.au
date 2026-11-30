@@ -986,6 +986,56 @@ class ListController extends Controller
         return view('list.show_list', compact('list', 'customer', 'orders', 'categories', 'search'));
     }
 
+    /**
+     * Download the current project's selection as a PDF.
+     */
+    public function downloadSelectionPdf($listId, $customerId)
+    {
+        $adminId = auth()->id();
+
+        // Keep the same ownership check as the project-detail page.
+        $list = ListModel::where('id', $listId)
+            ->where('customer_id', $customerId)
+            ->whereHas('customer', function ($query) use ($adminId) {
+                $query->where('admin_user_id', $adminId);
+            })
+            ->firstOrFail();
+
+        $customer = $list->customer;
+        $ordersData = Order::select(
+            'orders.*',
+            'products.product_name',
+            'products.product_code',
+            'products.product_image',
+            'products.specification_product_image'
+        )
+            ->join('products', 'orders.product_id', '=', 'products.id')
+            ->where('orders.list_id', $list->id)
+            ->where('orders.customer_id', $customer->id)
+            ->get();
+
+        $latestPosNameOrder = $ordersData
+            ->filter(fn ($order) => !empty($order->pos_customer_name))
+            ->sortByDesc('updated_at')
+            ->first();
+
+        $latestPosSignatureOrder = $ordersData
+            ->filter(fn ($order) => !empty($order->pos_customer_signature))
+            ->sortByDesc('updated_at')
+            ->first();
+
+        $orderData = [
+            'list' => $list,
+            'customer' => $customer,
+            'ordersData' => $ordersData,
+            'posCustomerName' => $latestPosNameOrder ? $latestPosNameOrder->pos_customer_name : null,
+            'posCustomerSignature' => $latestPosSignatureOrder ? $latestPosSignatureOrder->pos_customer_signature : null,
+        ];
+
+        return Pdf::loadView('emails.order_confirmation', ['orderData' => $orderData, 'isPdf' => true])
+            ->download("Selection_Oreva_{$list->id}.pdf");
+    }
+
     //  show list order update qty //
 
     public function updateQuantity(Request $request, $orderId)
