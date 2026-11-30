@@ -76,6 +76,8 @@ Route::middleware(['auth'])->group(function () {
         Route::patch('/cart/update/{list}/{productId}', 'updateqty')->name('cart.updateqty');
         Route::post('/orders/save', 'saveOrder')->name('orders.save');
         Route::get('/list/{listId}/customer/{customerId}', 'showListCustomer')->name('showlistcustomer');
+        Route::get('/list/{listId}/customer/{customerId}/download-pdf', 'downloadSelectionPdf')
+            ->name('lists.download-pdf');
         Route::patch('/orders/{order}/updateQuantity', 'updateQuantity')->name('orders.updateQuantity');
         Route::post('/orders/bulk-update-quantities', 'bulkUpdateQuantities')->name('orders.bulkUpdateQuantities');
         Route::delete('/orders/{order}', 'destroyOrders')->name('orders.destroyOrders');

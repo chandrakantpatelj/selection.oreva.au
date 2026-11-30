@@ -74,6 +74,10 @@
                                             <i class="ti ti-plus me-sm-1"></i> Add New Product
                                     </a>
                                         @if (!empty($list))
+                                            <a href="{{ route('lists.download-pdf', ['listId' => $list->id, 'customerId' => $list->customer_id]) }}"
+                                                class="btn btn-outline-dark text-dark rounded selection-purple-outline">
+                                                <i class="ti ti-download me-1"></i> Download PDF
+                                            </a>
                                             <button type="button" class="btn btn-outline-dark text-dark rounded selection-purple-outline"
                                                 data-bs-toggle="modal" data-bs-target="#sendEmailModal">
                                                 <i class="ti ti-email me-1"></i> Send Selection
