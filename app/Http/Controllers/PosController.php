@@ -11,8 +11,11 @@ use App\Models\Customer;
 use App\Models\Order;
 use App\Models\ListModel;
 use App\Mail\OrderConfirmation;
+use App\Services\AiProductImageService;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
@@ -310,6 +313,7 @@ class PosController extends Controller
                     ]);
 
                     $ordersData[] = [
+                        'product_id' => $product->id,
                         'product_name' => $product->product_name,
                         'product_code' => $product->product_code,
                         'quantity' => $existingOrder->quantity,
@@ -330,6 +334,7 @@ class PosController extends Controller
                     ]);
 
                     $ordersData[] = [
+                        'product_id' => $product->id,
                         'product_name' => $product->product_name,
                         'product_code' => $product->product_code,
                         'quantity' => $qty,
@@ -360,41 +365,15 @@ class PosController extends Controller
             DB::commit();
 
             if ($actionType === 'save_send') {
-                dispatch(function () use ($orderData, $customer, $list) {
-                    try {
-                        $pdfContent = Pdf::loadView('emails.order_confirmation', [
-                            'orderData' => $orderData,
-                            'isPdf' => true,
-                        ])->output();
-
-                        // Send to customer
-                        if (!empty($customer->email)) {
-                            Mail::to($customer->email)->send(new OrderConfirmation($orderData, $pdfContent));
-                        }
-
-                        // Send to list contact
-                        if (!empty($list->contact_email)) {
-                            Mail::to($list->contact_email)->send(new OrderConfirmation($orderData, $pdfContent));
-                        }
-
-                        // Send to admin(s)
-                        $adminEmails = get_setting('email');
-                        if ($adminEmails) {
-                            $emails = array_map('trim', explode(',', $adminEmails));
-                            foreach ($emails as $adminEmail) {
-                                if ($adminEmail !== '') {
-                                    Mail::to($adminEmail)->send(new OrderConfirmation($orderData, $pdfContent));
-                                }
-                            }
-                        }
-                    } catch (\Throwable $e) {
-                        Log::error('Failed to send POS order emails', [
-                            'customer_id' => $customer->id ?? null,
-                            'list_id' => $list->id ?? null,
-                            'error' => $e->getMessage(),
-                        ]);
-                    }
-                })->afterResponse();
+                $this->dispatchPosOrderEmail([
+                    'admin_id' => $adminId,
+                    'customer_id' => $customer->id,
+                    'list_id' => $list->id,
+                    'orderDate' => $orderData['orderDate'],
+                    'ordersData' => $ordersData,
+                    'posCustomerName' => $posCustomerName ?: null,
+                    'posCustomerSignature' => $posSignature ?: null,
+                ]);
             }
 
             return response()->json([
@@ -416,6 +395,141 @@ class PosController extends Controller
                 'status' => false,
                 'message' => 'Failed to save POS order: ' . $e->getMessage(),
             ], 500);
+        }
+    }
+
+    /**
+     * Dispatch POS order PDF generation and email delivery in a detached CLI process
+     * so the HTTP response and page redirect never stall on AI generation or SMTP.
+     */
+    private function dispatchPosOrderEmail(array $payload): void
+    {
+        $jobDir = storage_path('app/pos_email_jobs');
+        if (!is_dir($jobDir)) {
+            @mkdir($jobDir, 0755, true);
+        }
+
+        $jobFile = $jobDir . DIRECTORY_SEPARATOR . Str::uuid() . '.json';
+        $encoded = json_encode($payload);
+
+        if ($encoded !== false && @file_put_contents($jobFile, $encoded) !== false) {
+            $phpBinary = $this->resolvePhpCliBinary();
+
+            if ($phpBinary !== null && function_exists('popen')) {
+                $artisan = base_path('artisan');
+                $cmd = PHP_OS_FAMILY === 'Windows'
+                    ? 'start "" /B ' . escapeshellarg($phpBinary) . ' ' . escapeshellarg($artisan) . ' pos:send-order-email ' . escapeshellarg($jobFile) . ' > NUL 2>&1'
+                    : escapeshellarg($phpBinary) . ' ' . escapeshellarg($artisan) . ' pos:send-order-email ' . escapeshellarg($jobFile) . ' > /dev/null 2>&1 &';
+
+                $handle = @popen($cmd, 'r');
+                if ($handle !== false) {
+                    pclose($handle);
+                    return;
+                }
+            }
+
+            if (is_file($jobFile)) {
+                @unlink($jobFile);
+            }
+        }
+
+        dispatch(function () use ($payload) {
+            self::processAndSendOrderEmail($payload);
+        })->afterResponse();
+    }
+
+    /**
+     * Locate a valid PHP CLI executable (avoiding Apache httpd.exe / php-cgi.exe).
+     */
+    private function resolvePhpCliBinary(): ?string
+    {
+        $candidates = [];
+
+        $binaryName = strtolower(basename(PHP_BINARY));
+        if ($binaryName === 'php' || $binaryName === 'php.exe') {
+            $candidates[] = PHP_BINARY;
+        }
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            $candidates[] = dirname(PHP_BINARY) . DIRECTORY_SEPARATOR . 'php.exe';
+            $candidates[] = PHP_BINDIR . DIRECTORY_SEPARATOR . 'php.exe';
+            $candidates[] = 'C:\\xampp\\php\\php.exe';
+        } else {
+            $candidates[] = dirname(PHP_BINARY) . DIRECTORY_SEPARATOR . 'php';
+            $candidates[] = PHP_BINDIR . DIRECTORY_SEPARATOR . 'php';
+            $candidates[] = '/usr/bin/php';
+            $candidates[] = '/usr/local/bin/php';
+        }
+
+        foreach ($candidates as $path) {
+            if ($path !== '' && is_file($path)) {
+                return $path;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolve missing AI product images, generate PDF, and send POS confirmation emails.
+     */
+    public static function processAndSendOrderEmail(array $payload): void
+    {
+        try {
+            $adminId = $payload['admin_id'] ?? null;
+            if ($adminId && !Auth::check()) {
+                Auth::onceUsingId((int) $adminId);
+            }
+
+            $customer = Customer::find($payload['customer_id'] ?? null);
+            $list = ListModel::find($payload['list_id'] ?? null);
+
+            if (!$customer || !$list) {
+                return;
+            }
+
+            $ordersData = app(AiProductImageService::class)
+                ->resolveMissingImagesForOrderItems($payload['ordersData'] ?? []);
+
+            $orderData = [
+                'customerName' => $customer->name,
+                'orderDate' => $payload['orderDate'] ?? now()->format('Y-m-d H:i:s'),
+                'ordersData' => $ordersData,
+                'customerEmail' => $customer->email,
+                'customer' => $customer,
+                'list' => $list,
+                'posCustomerName' => $payload['posCustomerName'] ?? null,
+                'posCustomerSignature' => $payload['posCustomerSignature'] ?? null,
+            ];
+
+            $pdfContent = Pdf::loadView('emails.order_confirmation', [
+                'orderData' => $orderData,
+                'isPdf' => true,
+            ])->output();
+
+            if (!empty($customer->email)) {
+                Mail::to($customer->email)->send(new OrderConfirmation($orderData, $pdfContent));
+            }
+
+            if (!empty($list->contact_email)) {
+                Mail::to($list->contact_email)->send(new OrderConfirmation($orderData, $pdfContent));
+            }
+
+            $adminEmails = get_setting('email');
+            if ($adminEmails) {
+                $emails = array_map('trim', explode(',', $adminEmails));
+                foreach ($emails as $adminEmail) {
+                    if ($adminEmail !== '') {
+                        Mail::to($adminEmail)->send(new OrderConfirmation($orderData, $pdfContent));
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            Log::error('Failed to send POS order emails', [
+                'customer_id' => $payload['customer_id'] ?? null,
+                'list_id' => $payload['list_id'] ?? null,
+                'error' => $e->getMessage(),
+            ]);
         }
     }
 }
