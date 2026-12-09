@@ -416,6 +416,10 @@
                         <?php
                         $productImage = is_array($item) ? $item['product_image'] ?? null : $item->product_image ?? null;
                         $specProductImage = is_array($item) ? $item['specification_product_image'] ?? null : $item->specification_product_image ?? null;
+                        $placeholderFilenames = ['placeholder.jpg', 'placeholder.png', 'no-image.jpg', 'no-image.png', 'default.jpg', 'default.png'];
+                        if (!empty($productImage) && in_array(strtolower(trim((string) $productImage)), $placeholderFilenames, true)) {
+                            $productImage = null;
+                        }
                         
                         $src = '';
                         $specSrc = '';

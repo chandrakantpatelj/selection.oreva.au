@@ -7,6 +7,7 @@ use App\Models\ListModel;
 use App\Models\Order;
 use App\Models\Customer; // Import the Customer model
 use App\Mail\OrderConfirmation;
+use App\Services\AiProductImageService;
 use Illuminate\Support\Facades\Mail;
 use App\Models\UserBuilder;
 use Barryvdh\DomPDF\Facade\Pdf;
@@ -792,6 +793,7 @@ class ListController extends Controller
                         ]);
 
                         $ordersData[] = [
+                            'product_id' => $productId,
                             'product_name' => $productName,
                             'product_code' => $productCode,
                             'quantity' => $existingOrder->quantity,
@@ -811,6 +813,7 @@ class ListController extends Controller
                         ]);
 
                         $ordersData[] = [
+                            'product_id' => $productId,
                             'product_name' => $productName,
                             'product_code' => $productCode,
                             'quantity' => $quantity,
@@ -862,6 +865,9 @@ class ListController extends Controller
 
                 // ✅ Email logic
                 if ($actionType === 'save_send') {
+                    $orderData['ordersData'] = app(AiProductImageService::class)
+                        ->resolveMissingImagesForOrderItems($orderData['ordersData']);
+
                     $pdfContent = Pdf::loadView('emails.order_confirmation', ['orderData' => $orderData, 'isPdf' => true])->output();
 
                     $bccEmails = [];
@@ -960,6 +966,7 @@ class ListController extends Controller
             ->withQueryString();
 
         $products = Product::whereIn('id', $orders->getCollection()->pluck('product_id')->unique())->get()->keyBy('id');
+        app(AiProductImageService::class)->resolveMissingImagesForProducts($products, 25);
         $categories = DB::table('categories')->pluck('category_name', 'id')->toArray();
 
         $orders->getCollection()->transform(function ($order) use ($products, $categories) {
@@ -991,6 +998,9 @@ class ListController extends Controller
      */
     public function downloadSelectionPdf($listId, $customerId)
     {
+        ini_set('max_execution_time', 300);
+        set_time_limit(300);
+
         $adminId = auth()->id();
 
         // Keep the same ownership check as the project-detail page.
@@ -1013,6 +1023,9 @@ class ListController extends Controller
             ->where('orders.list_id', $list->id)
             ->where('orders.customer_id', $customer->id)
             ->get();
+
+        $ordersData = app(AiProductImageService::class)
+            ->resolveMissingImagesForOrderItems($ordersData);
 
         $latestPosNameOrder = $ordersData
             ->filter(fn ($order) => !empty($order->pos_customer_name))
@@ -1241,6 +1254,10 @@ class ListController extends Controller
             'posCustomerName' => $latestPosNameOrder ? $latestPosNameOrder->pos_customer_name : null,
             'posCustomerSignature' => $latestPosSignatureOrder ? $latestPosSignatureOrder->pos_customer_signature : null,
         ];
+
+        $ordersData = app(AiProductImageService::class)
+            ->resolveMissingImagesForOrderItems($ordersData);
+        $orderData['ordersData'] = $ordersData;
 
         $pdf = Pdf::loadView('emails.order_confirmation', ['orderData' => $orderData, 'isPdf' => true]);
         $pdfContent = $pdf->output();
