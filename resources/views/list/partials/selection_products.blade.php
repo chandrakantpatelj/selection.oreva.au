@@ -7,16 +7,12 @@
                     $categoryNames[] = $categories[$categoryId] ?? 'Unknown';
                 }
             }
-            $productImage = $order->product ? $order->product->product_image : null;
-            $hasRealImage = !empty($productImage)
-                && app(\App\Services\AiProductImageService::class)->hasRealProductImage($productImage);
         @endphp
         <article class="selection-product-card-item">
             <div class="selection-card-image">
-                @if ($hasRealImage)
-                    <img src="{{ asset('images/products/' . $productImage) }}"
-                        alt="{{ $order->product->product_name ?? 'Product image' }}"
-                        onerror="this.outerHTML='<span>No Image</span>';">
+                @if ($order->product && $order->product->product_image)
+                    <img src="{{ asset('images/products/' . $order->product->product_image) }}"
+                        alt="{{ $order->product->product_name ?? 'Product image' }}">
                 @else
                     <span>No Image</span>
                 @endif
